@@ -2707,7 +2707,7 @@ def test_command_run_rejects_empty_completion_without_existing_pr_state() -> Non
         agent_orchestrator.run_log_path = original_run_log_path
 
 
-def test_command_run_rejects_ui_design_issues_before_starting() -> None:
+def test_command_run_rejects_invalid_design_contract_before_starting() -> None:
     original_resolve_repo = agent_orchestrator.resolve_repo
     original_gh_issue_json = agent_orchestrator.gh_issue_json
     original_parse_issue = agent_orchestrator.parse_issue
@@ -2757,7 +2757,7 @@ def test_command_run_rejects_ui_design_issues_before_starting() -> None:
             )
         except agent_orchestrator.OrchestratorError as exc:
             assert str(exc) == (
-                "Issue #322 is labeled `ui-design` and must be handled by the design agent instead of `code-agent`."
+                "Issue body is missing a non-empty `## Agent Execution Prompt` section."
             )
         else:
             raise AssertionError("Expected command_run to reject ui-design issues before starting.")
@@ -4171,7 +4171,7 @@ def test_command_scheduler_defaults_to_agents_label_and_tracks_missing_agent_rea
     assert state["issues"]["701"]["blocked_reason"] == "missing `agent-ready` label"
 
 
-def test_normalize_scheduler_issues_blocks_ui_design_issues_for_code_agent() -> None:
+def test_normalize_scheduler_issues_routes_valid_ui_design_issues() -> None:
     issues = [
         agent_orchestrator.IssueContext(
             number=801,
@@ -4183,6 +4183,9 @@ Implement the UI slice.
 ## Agent Task Contract
 
 Commit summary: Added presentation-only design slice
+
+Allowed paths:
+- docs/mockups/801/**
 
 Acceptance criteria:
 - The presentation slice is ready for a design agent.
@@ -4200,8 +4203,8 @@ Acceptance criteria:
     )
 
     assert cycle == []
-    assert normalized["801"]["orchestration_state"] == agent_orchestrator.ISSUE_STATE_BLOCKED
-    assert normalized["801"]["blocked_reason"] == "reserved for ui-design work"
+    assert normalized["801"]["orchestration_state"] == agent_orchestrator.ISSUE_STATE_READY
+    assert normalized["801"]["blocked_reason"] is None
 
 
 def test_evaluate_cleanup_candidates_skips_invalid_run_log_entries() -> None:

@@ -19,6 +19,17 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
+from types import SimpleNamespace
+
+if __package__:
+    from . import ui_design
+else:
+    import ui_design
+
+
+def design_api():
+    """Pass the current orchestration functions, including test overrides, to the design workflow."""
+    return SimpleNamespace(**globals())
 
 
 CONFIG_PATH = Path(".github/agent-workflow/validation-commands.json")
@@ -782,6 +793,8 @@ def scope_tokens_for_issue(issue: IssueContext) -> list[str]:
 
 
 def infer_scope_paths(issue: IssueContext) -> tuple[list[str], list[str], list[str]]:
+    if ui_design.LABEL in issue.labels:
+        return [f"{ui_design.output_directory(design_api(), issue)}/**"], [], []
     config = load_validation_config()
     scope_paths = config.get("scope_allowed_paths", SCOPE_ALLOWED_PATHS)
     forbidden_candidates = config.get("scope_forbidden_candidates", SCOPE_FORBIDDEN_CANDIDATES)
@@ -1295,6 +1308,17 @@ def load_validation_config() -> dict[str, Any]:
     max_iterations = config.get("max_iterations", DEFAULT_MAX_REVIEW_CYCLES)
     if type(max_iterations) is not int or max_iterations <= 0:
         raise OrchestratorError("Configuration `max_iterations` must be an integer greater than zero.")
+    design_config = config.get("ui_design", {})
+    if not isinstance(design_config, dict):
+        raise OrchestratorError("Configuration `ui_design` must be an object.")
+    output_root = design_config.get("output_root", "docs/mockups")
+    if (not isinstance(output_root, str) or not output_root.strip()
+            or PurePosixPath(output_root).is_absolute()
+            or any(part in {"..", ".git"} for part in PurePosixPath(output_root).parts)
+            or any(char in output_root for char in "*?[]\\") or output_root == "."):
+        raise OrchestratorError("`ui_design.output_root` must be a relative directory inside the project.")
+    if "model" in design_config and (not isinstance(design_config["model"], str) or not design_config["model"].strip()):
+        raise OrchestratorError("`ui_design.model` must be a nonempty string.")
 
     def string_list(value: Any) -> bool:
         return isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value)
@@ -2191,6 +2215,12 @@ def is_process_alive(pid: int | None) -> bool:
 def candidate_issue_state_from_pipeline(log_payload: dict[str, Any] | None) -> str | None:
     if not log_payload:
         return None
+    if log_payload.get("provider") == "claude":
+        if log_payload.get("status") == "design_failed":
+            return ISSUE_STATE_FAILED
+        if log_payload.get("status") == "design_running":
+            return ISSUE_STATE_RUNNING
+        return ISSUE_STATE_WAITING_REVIEW
     pipeline = log_payload.get("pipeline") or {}
     review_status = None
     code_status = None
@@ -2374,6 +2404,9 @@ def ensure_dependency_states(repo: str, dependencies: list[int]) -> list[dict[st
             "url": issue_json["url"],
             "blocking": state != "closed" and not skip_blocking,
         }
+        if ui_design.LABEL in normalize_issue_labels(issue_json.get("labels", [])):
+            row["blocking"] = not ui_design.dependency_approval(design_api(), repo, dependency)
+            row["design_approved_and_merged"] = not row["blocking"]
         status_rows.append(row)
         if row["blocking"]:
             blocking.append(dependency)
@@ -2477,6 +2510,22 @@ def normalize_scheduler_issues(
             )
             continue
 
+        if ui_design.LABEL in issue.labels:
+            design_state = ui_design.scheduler_state(design_api(), repo, issue, run_log)
+            if design_state is not None:
+                status, reason = design_state
+                if status != ISSUE_STATE_READY:
+                    normalized[str(issue.number)] = build_scheduler_issue_entry(
+                        issue, dependencies=dependencies, blocked_by=[], blocked_reason=reason,
+                        orchestration_state=status, execution_mode=execution_mode,
+                        run_log=run_log, worker_id=None, persisted_issue=persisted_issue)
+                    continue
+                # Fresh feedback can reopen the queue, but must still pass readiness,
+                # contract, and dependency checks below.
+                pipeline_state = None
+                persisted_terminal_state = ""
+                persisted_review_state = None
+
         if issue.state.upper() == "CLOSED":
             normalized[str(issue.number)] = build_scheduler_issue_entry(
                 issue,
@@ -2537,19 +2586,6 @@ def normalize_scheduler_issues(
             )
             continue
 
-        if "ui-design" in issue.labels:
-            normalized[str(issue.number)] = build_scheduler_issue_entry(
-                issue,
-                dependencies=dependencies,
-                blocked_by=[],
-                blocked_reason="reserved for ui-design work",
-                orchestration_state=ISSUE_STATE_BLOCKED,
-                execution_mode=execution_mode,
-                run_log=run_log,
-                worker_id=worker_id,
-            )
-            continue
-
         if "tracking" in issue.labels and "agent-ready" not in issue.labels:
             normalized[str(issue.number)] = build_scheduler_issue_entry(
                 issue,
@@ -2578,6 +2614,8 @@ def normalize_scheduler_issues(
 
         try:
             validate_agent_ready_issue(issue)
+            if ui_design.LABEL in issue.labels:
+                ui_design.validate_issue(design_api(), issue)
         except OrchestratorError as exc:
             normalized[str(issue.number)] = build_scheduler_issue_entry(
                 issue,
@@ -2593,7 +2631,12 @@ def normalize_scheduler_issues(
 
         blocked_by: list[int] = []
         for dependency in dependencies:
-            if dependency in completed:
+            dependency_payload = issue_map.get(dependency)
+            if dependency_payload is not None and ui_design.LABEL in dependency_payload.labels:
+                if not ui_design.dependency_approval(design_api(), repo, dependency):
+                    blocked_by.append(dependency)
+                continue
+            if dependency in completed and dependency_payload is not None:
                 continue
             if dependency in issue_map:
                 dependency_issue = issue_map[dependency]
@@ -2612,6 +2655,10 @@ def normalize_scheduler_issues(
                     },
                 }
             dependency_state = str(dependency_cache[dependency]["state"])
+            if ui_design.LABEL in dependency_cache[dependency]["labels"]:
+                if not ui_design.dependency_approval(design_api(), repo, dependency):
+                    blocked_by.append(dependency)
+                continue
             if dependency_state == "closed":
                 continue
             dependency_labels = {
@@ -4071,9 +4118,17 @@ def build_pr_body(log: dict[str, Any]) -> str:
         str(log.get("source_execution_prompt") or log.get("execution_prompt") or "").strip()
         or "No execution prompt was recorded."
     )
-    codex_command = str(log.get("codex", {}).get("command") or "").strip()
+    execution = log.get("agent") or log.get("codex") or {}
+    codex_command = str(execution.get("command") or "").strip()
     codex_lines = [f"- Command: `{codex_command}`"] if codex_command else ["- Command: not recorded"]
-    codex_exit_code = log.get("codex", {}).get("exit_code")
+    codex_lines.insert(0, f"- Provider: `{log.get('provider', 'codex')}`")
+    if log.get("provider") == "claude":
+        codex_lines.extend([
+            "- Design approval: human review required; automated validation is not approval.",
+            f"- Design attempts: {(log.get('design') or {}).get('attempts', 0)}",
+            f"- Design iteration limit: {(log.get('design') or {}).get('max_iterations', 3)}",
+        ])
+    codex_exit_code = execution.get("exit_code")
     if codex_exit_code is not None:
         codex_lines.append(f"- Exit code: `{codex_exit_code}`")
     commit_sha = str(log.get("commit", {}).get("sha") or "").strip()
@@ -4818,6 +4873,9 @@ def start_run(options: StartOptions) -> dict[str, Any]:
             "number": existing_pr.get("number"),
         },
     }
+    if existing and existing.get("design"):
+        log_payload["design"] = existing["design"]
+        log_payload["provider"] = "claude"
     write_json(run_log_path(issue.number), log_payload)
     return log_payload
 
@@ -4916,8 +4974,12 @@ def command_select(args: argparse.Namespace) -> int:
         dependencies = extract_dependencies(issue.body)
         blocking: list[int] = []
         for dependency in dependencies:
-            dependency_state = gh_issue_json(repo, dependency)["state"].lower()
-            if dependency_state != "closed":
+            dependency_payload = gh_issue_json(repo, dependency)
+            dependency_state = dependency_payload["state"].lower()
+            if ui_design.LABEL in normalize_issue_labels(dependency_payload.get("labels", [])):
+                if not ui_design.dependency_approval(design_api(), repo, dependency):
+                    blocking.append(dependency)
+            elif dependency_state != "closed":
                 blocking.append(dependency)
         rows.append(
             {
@@ -5445,6 +5507,8 @@ def command_run(args: argparse.Namespace) -> int:
 
     repo = resolve_repo(args.repo)
     issue = parse_issue(gh_issue_json(repo, int(args.issue)))
+    if ui_design.LABEL in issue.labels:
+        return ui_design.run(design_api(), args, issue)
     validate_code_agent_issue(issue)
 
     log_payload = start_run(
@@ -5604,6 +5668,15 @@ def command_review(args: argparse.Namespace) -> int:
     ensure_gh_available()
     repo = resolve_repo(args.repo)
     pr = parse_pull_request(gh_pr_json(repo, args.pr))
+    source_issue = extract_source_issue_number_from_pr_body(pr.body)
+    source_log = (read_run_log(source_issue) or {}) if source_issue is not None else {}
+    if ui_design.LABEL in pr.labels or source_log.get("provider") == "claude":
+        snapshot = ui_design.review_snapshot(design_api(), repo, pr.number)
+        result = {"pr": pr.number, "design_approval": "human-only",
+                  "approved": snapshot["approved"], "merged": snapshot["merged"],
+                  "approval": snapshot["approval"]}
+        print_json(result)
+        return 0
     review_log = review_pull_request(
         pr,
         repo=repo,
@@ -5697,6 +5770,10 @@ def command_pipeline(args: argparse.Namespace) -> int:
         return run_result
     if not run_log:
         raise OrchestratorError(f"No run log found for issue #{args.issue} after code-agent completed.")
+    if run_log.get("provider") == "claude":
+        if args.json:
+            print_json(run_log)
+        return 0  # The human feedback loop resumes on the next invocation or scheduler tick.
 
     pr_number = run_log.get("pr", {}).get("number")
     if pr_number is None:
@@ -5859,7 +5936,7 @@ def command_check_path_matching(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Agman: standalone local orchestration for Codex agent runs."
+        description="Agman: standalone orchestration for Codex development and Claude UI design."
     )
     parser.add_argument("-C", "--project", help="Local target Git checkout (defaults to the current directory).")
     parser.add_argument("--config", help="Configuration JSON path, relative to the invocation directory.")
@@ -5977,7 +6054,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     run_parser = subparsers.add_parser(
         "run",
-        help="Start the issue worktree, run `codex exec`, validate, then commit, push, and open a draft PR by default.",
+        help="Execute Codex development or Claude ui-design, validate, and publish a PR.",
     )
     run_parser.add_argument("issue", type=int, help="Issue number to execute.")
     run_parser.add_argument("--repo", help="GitHub repository in owner/name format.")
@@ -5996,7 +6073,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         help="Validation command to record for the run. Repeat for multiple commands.",
     )
-    run_parser.add_argument("--model", help="Override the Codex model for the run.")
+    run_parser.add_argument("--model", help="Model for the selected agent; ui_design.model takes precedence for Claude.")
     run_parser.add_argument("--profile", help="Codex config profile to use for `codex exec`.")
     run_parser.add_argument(
         "--color",
@@ -6053,7 +6130,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         help="Validation command to record for the run. Repeat for multiple commands.",
     )
-    pipeline_parser.add_argument("--model", help="Override the Codex model for the run.")
+    pipeline_parser.add_argument("--model", help="Model for the selected agent; ui_design.model takes precedence for Claude.")
     pipeline_parser.add_argument("--profile", help="Codex config profile to use for `codex exec`.")
     pipeline_parser.add_argument(
         "--color",
@@ -6119,7 +6196,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         help="Validation command to pass through to worker pipelines. Repeat for multiple commands.",
     )
-    scheduler_parser.add_argument("--model", help="Override the Codex model for worker runs.")
+    scheduler_parser.add_argument("--model", help="Worker model; use ui_design.model to select a separate Claude model.")
     scheduler_parser.add_argument("--profile", help="Codex config profile for worker runs.")
     scheduler_parser.add_argument(
         "--color",

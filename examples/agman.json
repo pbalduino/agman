@@ -1,5 +1,8 @@
 {
   "max_iterations": 3,
+  "ui_design": {
+    "output_root": "docs/mockups"
+  },
   "default": ["python3 -m unittest discover -s tests"],
   "path_rules": [
     {
