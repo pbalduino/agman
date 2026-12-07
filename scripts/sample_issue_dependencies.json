@@ -1,0 +1,39 @@
+{
+  "tasks": [
+    {
+      "id": 101,
+      "title": "Bootstrap issue export",
+      "body": "## Summary\nPrepare the issue export pipeline.\n\n## Dependencies\nBlocks #102\n"
+    },
+    {
+      "id": 102,
+      "title": "Generate dependency graph",
+      "body": "## Summary\nBuild the graph generator.\n\n## Dependencies\nDepends on #101\nBlocks #103\n"
+    },
+    {
+      "id": 103,
+      "title": "Publish documentation",
+      "body": "## Summary\nDocument how to use the graph output.\n\n## Dependencies\nDepends on #102\n"
+    },
+    {
+      "id": 201,
+      "title": "Cycle example A",
+      "body": "## Summary\nSynthetic cycle example.\n\n## Dependencies\nBlocks #202\n"
+    },
+    {
+      "id": 202,
+      "title": "Cycle example B",
+      "body": "## Summary\nSynthetic cycle example.\n\n## Dependencies\nDepends on #201\nBlocks #203\n"
+    },
+    {
+      "id": 203,
+      "title": "Cycle example C",
+      "body": "## Summary\nSynthetic cycle example.\n\n## Dependencies\nDepends on #202\nBlocks #201\n"
+    },
+    {
+      "id": 301,
+      "title": "Related issues should not count",
+      "body": "## Summary\nVerify false positives are ignored.\n\n## Related Issues\n- Depends on #999\n- Blocks #888\n\n## Notes\nThis issue intentionally has no real dependency markers outside the related section.\n"
+    }
+  ]
+}

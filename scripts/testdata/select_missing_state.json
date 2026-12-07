@@ -1,0 +1,14 @@
+{
+  "number": 153,
+  "title": "AGENTS: Fix select parser",
+  "body": "Depends on #140",
+  "url": "https://github.com/pbalduino/falcon/issues/153",
+  "labels": [
+    {
+      "name": "agents"
+    },
+    {
+      "name": "agent-ready"
+    }
+  ]
+}

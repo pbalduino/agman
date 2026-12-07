@@ -1,0 +1,16 @@
+{
+  "max_iterations": 3,
+  "default": ["python3 -m unittest discover -s tests"],
+  "path_rules": [
+    {
+      "matches_any": ["src/**", "tests/**"],
+      "commands": ["python3 -m unittest discover -s tests"]
+    }
+  ],
+  "scope_allowed_paths": {
+    "app": ["src/**", "tests/**", "docs/**"],
+    "docs": ["docs/**", "README.md"],
+    "tools": ["scripts/**", ".github/**", "Makefile", "agman.json"]
+  },
+  "scope_forbidden_candidates": ["src/**", "tests/**", "scripts/**", ".github/**"]
+}
