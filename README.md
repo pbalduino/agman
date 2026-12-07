@@ -1,8 +1,8 @@
 # Agman
 
 Agman is a standalone, local task runner for Codex development and Claude UI design.
-It takes work from GitHub issues, creates isolated Git worktrees, runs the selected agent, checks the results,
-and prepares pull requests. It also provides automated review checks, bounded
+It takes work from GitHub issues, creates isolated Git worktrees, runs the selected
+agent, checks the results, and prepares pull requests. It also provides automated review checks, bounded
 rework cycles, and a dependency-aware scheduler.
 
 The scripts were extracted from Falcon. Agman does not need the Falcon directory,
@@ -41,10 +41,10 @@ python3 agman.py --project /path/to/project select
 # Inspect the prompt of an issue prepared for agent execution.
 python3 agman.py --project /path/to/project prompt 123
 
-# Execute that issue, validate, commit, push, and open/update a draft PR.
+# Execute a development issue, validate, commit, push, and open/update a draft PR.
 python3 agman.py --project /path/to/project run 123
 
-# Execute and then run the review/rework loop.
+# Run the development review/rework loop (design issues wait for human review).
 python3 agman.py --project /path/to/project agent-pipeline 123
 ```
 
@@ -79,8 +79,9 @@ python3 /path/to/agman/agman.py select
    `ui-design` use Claude Code; other issues use Codex.
 5. Check changed files against the issue's allowed/forbidden paths and run its
    validation commands inside the worktree.
-6. For a normal `run`, commit successful changes, push to `origin`, and create or
-   update a draft PR with execution and validation evidence.
+6. Commit successful changes, push to `origin`, and create or update a PR with
+   execution and validation evidence. Development runs create draft PRs; design
+   runs also mark their PR ready for human review after publication.
 7. For development issues, `agent-pipeline` runs the automated review checks. Blocking findings trigger
    another Codex pass on the same branch and PR. Successful review marks the PR
    ready for human review. Exhausted review cycles require human intervention.
@@ -110,6 +111,13 @@ contract specifies the commit summary, allowed and forbidden paths, expected
 output, and acceptance criteria. The execution prompt describes the work.
 Validation commands should exercise the project's actual behavior.
 
+The examples include both `Acceptance criteria:` inside `## Agent Task Contract`
+for execution and a separate `## Acceptance Criteria` section for normalization.
+Keep the criteria consistent when editing them. Normalization derives the scope
+again from labels/title prefixes or `ui-design`; it does not preserve an arbitrary
+hand-written `Allowed paths` list. Preview normalization before applying it to a
+manually prepared contract.
+
 For scheduler execution, add the `agents` and `agent-ready` labels. Missing
 contracts and unresolved dependencies prevent scheduling. Add `ui-design` to route
 a design issue to Claude. Open `tracking` issues without `agent-ready` are treated as grouping
@@ -136,7 +144,8 @@ rewrite raw issue bodies.
 
 Create a separate design issue with `agents`, `agent-ready`, and `ui-design`.
 Use [examples/ui-design-issue.md](examples/ui-design-issue.md), replacing its example
-issue number with the real design issue number in `Allowed paths`.
+issue number with the real design issue number in every artifact path, including
+`Allowed paths` and `Expected output`.
 The normalizer can also prepare design issues: it scopes them to the design output
 directory instead of allowing changes to application modules.
 
@@ -151,7 +160,9 @@ make agent-watch PROJECT=/path/to/project
 
 Claude reads the existing implementation, repository instructions, and design
 conventions, then creates SVG mockups named `claude_<snake_case>.svg` under
-`docs/mockups/<issue>/`. Markdown design notes are allowed in the same directory.
+`docs/mockups/<issue>/`. Markdown design notes are allowed directly in the same
+directory. Nested subdirectories and deletion of artifacts from the branch diff
+are not accepted by the current artifact validator.
 Changes elsewhere, missing SVGs, invalid SVG XML/namespaces, incorrect filenames,
 and symlinked artifacts fail validation. These checks do not judge visual quality.
 
@@ -192,12 +203,13 @@ Claude Code 2.1.332; use a version supporting these options.
 After technical validation, Agman creates or updates the same PR, adds its
 `ui-design` label, and marks it ready for **human** review. This readiness is not
 approval. Agman never submits an approval review, merges the design PR, or closes
-the design issue itself.
+the design issue itself. Generated PRs contain `Closes #<issue>` references;
+issue closure is not used as evidence of design approval.
 
 Humans leave feedback directly on the PR. Agman reads all pages of:
 
 - general PR discussion comments;
-- submitted review bodies;
+- nonempty submitted review bodies, excluding approval and dismissed reviews;
 - inline review comments in unresolved, non-outdated threads.
 
 Only human GitHub accounts with `OWNER`, `MEMBER`, or `COLLABORATOR` association
@@ -219,6 +231,12 @@ published. Repeated polling with no new feedback does not launch Claude. Editing
 comment makes it eligible again. Failures leave feedback pending; repeat the
 command after resolving the failure, or provide new feedback. The scheduler does
 not repeatedly retry the same failed correction without new feedback.
+
+The scheduler still requires `agent-ready` and satisfied dependencies before
+starting a feedback-driven correction. It scans open issues, so keep a design
+issue open while feedback is pending. With an existing design PR, `run` does not
+launch Claude when there is no new eligible feedback, approval is already valid,
+or the PR is closed. API errors stop processing rather than imply approval.
 
 The existing worktree must match the current PR head before rework. If a human
 pushed additional commits or a previous push failed, synchronize the branch first.
@@ -268,6 +286,19 @@ saved budget, and consumed/pending feedback. The scheduler uses `WAITING_REVIEW`
 while waiting for feedback or merge. `review-agent` on a labeled design PR reports
 the live human-approval status instead of performing an automatic design review.
 
+```bash
+# Local execution details, including the design budget and consumed feedback.
+python3 agman.py -C /path/to/project status 42 --json
+
+# Live approval evidence from GitHub, without invoking either agent.
+python3 agman.py -C /path/to/project review-agent 77 --json
+```
+
+For design PRs, a successful `review-agent` exit means the query succeeded. Inspect
+the JSON `approved` and `merged` fields; exit code zero does not mean approval.
+The local run status is an execution record and can remain
+`awaiting_human_design_review` after a human action; use the live query above.
+
 ## GitHub labels
 
 Create the applicable labels in the target repository before using them. Agman
@@ -283,9 +314,22 @@ adds/removes existing labels; it does not provision the label catalog.
 | `max-review-cycles` | Development PR; automated review escalation | Records why the automatic development review requires human intervention. Design attempt exhaustion is recorded in local state, without applying these development-review labels. |
 | `tools`, `backend`, `web`, `mobile`, `infrastructure`, `docs`, `contracts` | Issue; operator | Built-in scope hints used by normalization, also recognized as title prefixes. Custom `scope_allowed_paths` replaces these mappings. `ui-design` uses its dedicated artifact scope. |
 
-Other labels can be added to queue filters with `--label` or configured as scope
-hints. They do not select an agent unless explicitly handled above. States such as
-`READY`, `BLOCKED`, `RUNNING`, `WAITING_REVIEW`, `FAILED`, `ESCALATED`, and `COMPLETED`
+Other labels can be used in queue filters with `--label` or configured as scope
+hints. They do not select an agent unless explicitly handled above.
+
+| Command | Default label filters | Effect of explicit `--label` flags |
+| --- | --- | --- |
+| `select` | `agents`, `agent-ready` | Adds to both defaults. |
+| `issue-normalizer` | `agents` | Adds to the default; `--issue` selects that issue directly. |
+| `scheduler` | `agents` | Replaces the default; repeat `--label` to require several labels. |
+
+Multiple queue filters must all match. For example, use
+`scheduler --label agents --label ui-design --watch` for the design queue.
+`select` reports dependency readiness, not a full contract or execution check.
+Direct `run ISSUE` and `agent-pipeline ISSUE` do not require the scheduler's queue
+labels; `ui-design` still controls provider selection and dependency approval.
+
+States such as `READY`, `BLOCKED`, `RUNNING`, `WAITING_REVIEW`, `REWORK`, `FAILED`, `ESCALATED`, and `COMPLETED`
 are local scheduler states, not labels automatically added to GitHub issues.
 
 ## Project configuration
@@ -300,7 +344,7 @@ The configuration keys are:
 
 | Key | Purpose |
 | --- | --- |
-| `max_iterations` | Maximum automated review iterations for new runs; positive integer, default `3`. |
+| `max_iterations` | Development review-failure budget or design execution-attempt budget for new runs; positive integer, default `3`. |
 | `ui_design` | Optional object: `output_root` (relative artifact directory) and `model` (Claude model). |
 | `default` | Fallback validation commands, run from the issue worktree root. |
 | `path_rules` | `matches_any` path patterns and their corresponding `commands`. |
@@ -336,12 +380,21 @@ run log, the issue's validation section, or configured path rules/defaults, in t
 order. There is no automatic test-suite detection: configure real checks for each
 project.
 
+All matching `path_rules` contribute commands, in configuration order. `default`
+is used only when no commands were collected from matching rules; it is not added
+to matched commands. If no commands were recorded, `finish` tries path-based
+discovery again using the changed files. Design runs use these same project
+validation commands in addition to their built-in SVG checks.
+
 ## Iteration limit
 
-The review/correction loop defaults to **3 iterations per PR**: the initial
-review plus at most two correction-and-review rounds. Each newly reviewed commit
-uses one iteration. A passing review ends the loop early; exhausting the limit
-requires human review. Re-reviewing the same commit does not start another iteration.
+For development PRs, the review/correction loop permits **3 failed review cycles**
+by default: initial review plus at most two correction-and-review rounds if each
+review fails. Only failed reviews of new commit SHAs increment the saved
+`completed_cycles` count. A passing review ends the loop without incrementing that
+counter. Re-reviewing a commit that already failed is blocked; reaching the failed
+review budget requires human intervention. Design runs count Claude execution
+attempts instead, as described in [Design iteration budget](#design-iteration-budget).
 
 Set the limit for new runs in the target project's `agman.json`:
 
@@ -411,9 +464,17 @@ make agent-watch PROJECT=/path/to/project
 make agent-cleanup PROJECT=/path/to/project
 ```
 
+`make code-agent` wraps `run`, so it also routes `ui-design` issues to Claude despite
+the target name. Use `run` or `agent-pipeline` for the complete design workflow.
+`start` and `finish` are lower-level repository commands: they do not reproduce
+the design runner's SVG validation, feedback accounting, or publication lifecycle.
+
 `agent-watch` polls continuously until interrupted. The default scheduler limit
 is five concurrent pipelines. Existing work is tracked in persistent state, and
 open PRs awaiting human review remain separate from completed issues.
+The CLI scheduler polls every five seconds by default; `make agent-watch` sets
+twenty seconds. Use `--poll-seconds` to customize the interval. Without `--watch`,
+the scheduler exits when no ready tasks or active workers remain.
 
 To execute without automatic commit, push, or PR creation:
 
@@ -426,6 +487,12 @@ This still launches the selected agent and runs validation commands. To rework a
 ```bash
 make code-agent PROJECT=/path/to/project ISSUE=123 REVIEW_DELTA=456
 ```
+
+The three flags above are not a dry run: for design tasks, an executed attempt
+still consumes budget, and PR feedback remains unconsumed until publication.
+`--no-run-validations` applies only to development review re-runs; it does not skip
+initial run validation or design SVG checks. `--create-follow-up-issues` is a
+development-flow option and is not used by the design runner.
 
 ## Worktrees and state
 
@@ -444,8 +511,11 @@ directory for each repository to avoid issue-number collisions.
 `AGENT_ORCHESTRATOR_MAX_REVIEW_CYCLES` controls the automated review limit.
 
 Cleanup previews its candidates by default. `agent-cleanup --apply` (or Make's
-`APPLY=1`) force-removes eligible worktrees and their run artifacts, so inspect the
-preview before applying it.
+`APPLY=1`) force-removes eligible worktrees, including uncommitted files in them.
+It retains Git branches and the shared run/review logs; it does not reset the
+recorded iteration budget or consumed feedback. Inspect the preview before
+applying it. Running, reworking, and waiting-for-review worktrees are excluded;
+failed or escalated worktrees can be eligible even when the issue is still open.
 
 ## Dependency graph utility
 
@@ -457,6 +527,10 @@ reports cycles:
 python3 scripts/issue_dependency_graph.py scripts/sample_issue_dependencies.json --format mermaid
 python3 scripts/issue_dependency_graph.py /path/to/issues.json --format all --output-dir /tmp/issue-graph
 ```
+
+`Blocks #N` is supported by this graph utility, not by the execution scheduler.
+Put `Depends on #N` on the blocked issue to enforce execution order. The sample
+includes a deliberate cycle to demonstrate detection.
 
 ## Tests and troubleshooting
 

@@ -1,7 +1,8 @@
 ## Summary
 
 Design the settings screen using the existing application's visual conventions.
-Replace issue number 42 below with this design issue's actual number and apply
+Replace issue number 42 in every artifact path below with this design issue's
+actual number. Match the root to `ui_design.output_root` if configured, and apply
 the labels `agents`, `agent-ready`, and `ui-design`.
 
 ## Agent Execution Prompt

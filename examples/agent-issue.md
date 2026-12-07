@@ -31,6 +31,11 @@ Acceptance criteria:
 - The documented behavior is implemented and covered by passing tests.
 - Existing behavior continues to pass the project's test suite.
 
+## Acceptance Criteria
+
+- The documented behavior is implemented and covered by passing tests.
+- Existing behavior continues to pass the project's test suite.
+
 ## Validation Commands
 
 - `python3 -m unittest discover -s tests`
